@@ -21,15 +21,13 @@
 
 use alloy_dyn_abi::JsonAbiExt;
 use alloy_primitives::{Address, Bytes, U256};
-use edb_common::EdbContext;
 use eyre::Result;
 use foundry_compilers::{Artifact as _, artifacts::Contract};
 use itertools::Itertools;
 use revm::{
-    Database, DatabaseCommit, DatabaseRef, Inspector,
+    Inspector,
     bytecode::OpCode,
-    context::{CreateScheme, JournalTr},
-    database::CacheDB,
+    context::{ContextTr, CreateScheme, JournalTr},
     interpreter::{CreateInputs, CreateOutcome, Interpreter},
 };
 use tracing::{debug, error, info, warn};
@@ -333,23 +331,14 @@ impl<'a> TweakInspector<'a> {
     }
 }
 
-impl<DB> Inspector<EdbContext<DB>> for TweakInspector<'_>
-where
-    DB: Database + DatabaseCommit + DatabaseRef + Clone,
-    <CacheDB<DB> as Database>::Error: Clone,
-    <DB as Database>::Error: Clone,
-{
-    fn step(&mut self, interp: &mut Interpreter, _ctx: &mut EdbContext<DB>) {
+impl<CTX: ContextTr> Inspector<CTX> for TweakInspector<'_> {
+    fn step(&mut self, interp: &mut Interpreter, _ctx: &mut CTX) {
         relax_gas_limit_at_callsite(interp);
     }
 
-    fn create(
-        &mut self,
-        context: &mut EdbContext<DB>,
-        inputs: &mut CreateInputs,
-    ) -> Option<CreateOutcome> {
+    fn create(&mut self, context: &mut CTX, inputs: &mut CreateInputs) -> Option<CreateOutcome> {
         // Get the nonce from the caller account
-        let account = context.journaled_state.load_account(inputs.caller()).ok()?;
+        let account = context.journal_mut().load_account(inputs.caller()).ok()?;
         let nonce = account.info.nonce;
 
         // Calculate what address would be created using the built-in method
@@ -385,7 +374,7 @@ where
 
     fn create_end(
         &mut self,
-        _context: &mut EdbContext<DB>,
+        _context: &mut CTX,
         inputs: &CreateInputs,
         outcome: &mut CreateOutcome,
     ) {

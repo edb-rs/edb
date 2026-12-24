@@ -29,13 +29,13 @@
 
 use alloy_primitives::{Address, Bytes, U256};
 use edb_common::{
-    EdbContext, OpcodeTr, edb_debug_assert, edb_debug_assert_eq,
+    OpcodeTr, edb_debug_assert, edb_debug_assert_eq,
     types::{ExecutionFrameId, Trace},
 };
 use revm::{
     Database, DatabaseCommit, DatabaseRef, Inspector,
     bytecode::opcode::OpCode,
-    context::{ContextTr, LocalContextTr},
+    context::{ContextTr, Journal, LocalContextTr},
     database::CacheDB,
     interpreter::{
         CallInputs, CallOutcome, CreateInputs, CreateOutcome, Interpreter,
@@ -156,12 +156,7 @@ struct TraceState {
 }
 
 impl TraceState {
-    fn from_evm<DB>(interp: &Interpreter, ctx: &EdbContext<DB>) -> Self
-    where
-        DB: Database + DatabaseCommit + DatabaseRef + Clone,
-        <CacheDB<DB> as Database>::Error: Clone,
-        <DB as Database>::Error: Clone,
-    {
+    fn from_evm(interp: &Interpreter, ctx: &impl ContextTr) -> Self {
         let calldata = match interp.input.input() {
             revm::interpreter::CallInput::SharedBuffer(range) => Arc::new(
                 ctx.local()
@@ -221,7 +216,7 @@ where
     <DB as Database>::Error: Clone,
 {
     /// Create a new opcode snapshot inspector
-    pub fn new(ctx: &EdbContext<DB>, trace: &'a Trace) -> Self {
+    pub fn new(ctx: &impl ContextTr<Db = CacheDB<DB>>, trace: &'a Trace) -> Self {
         Self {
             trace,
             snapshots: OpcodeSnapshots::<DB>::default(),
@@ -262,7 +257,7 @@ where
     }
 
     /// Update the persistent stack based on the interpreter's current stack
-    fn update_stack(&mut self, interp: &Interpreter, ctx: &mut EdbContext<DB>) {
+    fn update_stack(&mut self, interp: &Interpreter, ctx: &mut impl ContextTr) {
         let Some(opcode) = self.last_opcode else { return };
         let opcode_info = opcode.info();
 
@@ -322,7 +317,11 @@ where
     }
 
     /// Update storage
-    fn update_storage(&mut self, ctx: &mut EdbContext<DB>, force_update: bool) {
+    fn update_storage(
+        &mut self,
+        ctx: &mut impl ContextTr<Db = CacheDB<DB>, Journal = Journal<CacheDB<DB>>>,
+        force_update: bool,
+    ) {
         // When the last opcode is_call, we do not update storage, since the
         // storage will be updated in call()/create()/call_end()/create_end()
         if force_update
@@ -350,7 +349,7 @@ where
     }
 
     /// Record a snapshot at the current step
-    fn record_snapshot(&mut self, interp: &Interpreter, ctx: &mut EdbContext<DB>) {
+    fn record_snapshot(&mut self, interp: &Interpreter, ctx: &mut impl ContextTr) {
         debug!("Recording snapshot at PC {}", interp.bytecode.pc());
 
         // Get current opcode safely
@@ -459,29 +458,26 @@ where
     }
 }
 
-impl<'a, DB> Inspector<EdbContext<DB>> for OpcodeSnapshotInspector<'a, DB>
+impl<'a, DB, CTX> Inspector<CTX> for OpcodeSnapshotInspector<'a, DB>
 where
     DB: Database + DatabaseCommit + DatabaseRef + Clone,
     <CacheDB<DB> as Database>::Error: Clone,
     <DB as Database>::Error: Clone,
+    CTX: ContextTr<Db = CacheDB<DB>, Journal = Journal<CacheDB<DB>>>,
 {
-    fn step(&mut self, interp: &mut Interpreter, context: &mut EdbContext<DB>) {
+    fn step(&mut self, interp: &mut Interpreter, context: &mut CTX) {
         // Record snapshot BEFORE executing the opcode
         self.record_snapshot(interp, context);
     }
 
-    fn step_end(&mut self, interp: &mut Interpreter, context: &mut EdbContext<DB>) {
+    fn step_end(&mut self, interp: &mut Interpreter, context: &mut CTX) {
         // Record snapshot AFTER executing the opcode
         self.update_storage(context, false);
         self.update_stack(interp, context);
         self.update_memory(interp);
     }
 
-    fn call(
-        &mut self,
-        context: &mut EdbContext<DB>,
-        _inputs: &mut CallInputs,
-    ) -> Option<CallOutcome> {
+    fn call(&mut self, context: &mut CTX, _inputs: &mut CallInputs) -> Option<CallOutcome> {
         // Start tracking new execution frame
         self.push_frame(self.current_trace_id);
         self.current_trace_id += 1;
@@ -489,12 +485,7 @@ where
         None
     }
 
-    fn call_end(
-        &mut self,
-        context: &mut EdbContext<DB>,
-        _inputs: &CallInputs,
-        outcome: &mut CallOutcome,
-    ) {
+    fn call_end(&mut self, context: &mut CTX, _inputs: &CallInputs, outcome: &mut CallOutcome) {
         // Stop tracking current execution frame
         let Some(frame_id) = self.pop_frame() else { return };
 
@@ -530,11 +521,7 @@ where
         trace_state.stack = trace_state.stack.push(success);
     }
 
-    fn create(
-        &mut self,
-        context: &mut EdbContext<DB>,
-        _inputs: &mut CreateInputs,
-    ) -> Option<CreateOutcome> {
+    fn create(&mut self, context: &mut CTX, _inputs: &mut CreateInputs) -> Option<CreateOutcome> {
         // Start tracking new execution frame for contract creation
         self.push_frame(self.current_trace_id);
         self.current_trace_id += 1;
@@ -544,7 +531,7 @@ where
 
     fn create_end(
         &mut self,
-        context: &mut EdbContext<DB>,
+        context: &mut CTX,
         _inputs: &CreateInputs,
         outcome: &mut CreateOutcome,
     ) {
