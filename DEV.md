@@ -114,7 +114,8 @@ EDB/
 │   │   │       ├── etherscan.rs # Etherscan integration
 │   │   │       └── source.rs  # Source code processing
 │   │   ├── tests/
-│   │   │   └── config_tests.rs # Configuration tests
+│   │   │   ├── config_tests.rs # Configuration tests
+│   │   │   └── inspector_context_tests.rs # Inspectors with a custom revm context
 │   │   └── Cargo.toml
 │   │
 │   ├── rpc-proxy/             # Caching RPC proxy

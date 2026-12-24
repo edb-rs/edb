@@ -58,6 +58,14 @@
 //! All inspectors implement the REVM `Inspector` trait. Each inspector focuses
 //! on a specific aspect of execution analysis while maintaining minimal overhead
 //! when not actively collecting data.
+//!
+//! # Context Requirements
+//!
+//! The inspectors are not tied to [`EdbContext`](edb_common::EdbContext), so they can be attached
+//! to any EVM built on revm. [`CallTracer`] and [`TweakInspector`] accept every context that
+//! implements revm's `ContextTr`. [`HookSnapshotInspector`] and [`OpcodeSnapshotInspector`] copy
+//! the database and journal state into each snapshot, so they also require the context to use
+//! `CacheDB<DB>` as its database and `Journal<CacheDB<DB>>` as its journal.
 
 mod call_tracer;
 mod hook_snapshot_inspector;

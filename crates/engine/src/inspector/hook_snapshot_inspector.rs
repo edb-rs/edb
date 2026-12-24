@@ -28,7 +28,7 @@
 use alloy_dyn_abi::{DynSolType, DynSolValue};
 use alloy_primitives::{Address, Bytes, U256};
 use edb_common::{
-    EdbContext, OpcodeTr,
+    OpcodeTr,
     types::{CallResult, EdbSolValue, ExecutionFrameId, Trace},
 };
 use eyre::Result;
@@ -36,7 +36,7 @@ use foundry_compilers::{Artifact, artifacts::Contract};
 use revm::{
     Database, DatabaseCommit, DatabaseRef, Inspector,
     bytecode::OpCode,
-    context::{ContextTr, CreateScheme, JournalTr},
+    context::{ContextTr, CreateScheme, Journal, JournalTr},
     database::CacheDB,
     interpreter::{
         CallInputs, CallOutcome, CreateInputs, CreateOutcome, Interpreter,
@@ -259,7 +259,7 @@ where
 {
     /// Create a new hook snapshot inspector
     pub fn new(
-        ctx: &EdbContext<DB>,
+        ctx: &impl ContextTr<Db = CacheDB<DB>>,
         trace: &'a Trace,
         analysis: &'a HashMap<Address, AnalysisResult>,
     ) -> Self {
@@ -340,7 +340,11 @@ where
     }
 
     /// Update database when storage is changed
-    fn update_database(&mut self, ctx: &EdbContext<DB>, force_update: bool) {
+    fn update_database(
+        &mut self,
+        ctx: &impl ContextTr<Db = CacheDB<DB>, Journal = Journal<CacheDB<DB>>>,
+        force_update: bool,
+    ) {
         if force_update
             || self
                 .last_opcode
@@ -372,7 +376,7 @@ where
         &mut self,
         data: &[u8],
         interp: &Interpreter,
-        _ctx: &mut EdbContext<DB>,
+        _ctx: &mut impl ContextTr,
     ) {
         let address = self
             .current_frame_id()
@@ -440,7 +444,7 @@ where
         &mut self,
         data: &[u8],
         interp: &Interpreter,
-        _ctx: &mut EdbContext<DB>,
+        _ctx: &mut impl ContextTr,
     ) {
         let address = self
             .current_frame_id()
@@ -543,10 +547,10 @@ where
     fn check_and_apply_creation_hooks(
         &mut self,
         inputs: &mut CreateInputs,
-        ctx: &mut EdbContext<DB>,
+        ctx: &mut impl ContextTr,
     ) {
         // Get the nonce from the caller account
-        let Ok(account) = ctx.journaled_state.load_account(inputs.caller()) else {
+        let Ok(account) = ctx.journal_mut().load_account(inputs.caller()) else {
             error!("Failed to load account for caller {:?}", inputs.caller());
             return;
         };
@@ -599,13 +603,14 @@ where
     }
 }
 
-impl<'a, DB> Inspector<EdbContext<DB>> for HookSnapshotInspector<'a, DB>
+impl<'a, DB, CTX> Inspector<CTX> for HookSnapshotInspector<'a, DB>
 where
     DB: Database + DatabaseCommit + DatabaseRef + Clone,
     <CacheDB<DB> as Database>::Error: Clone,
     <DB as Database>::Error: Clone,
+    CTX: ContextTr<Db = CacheDB<DB>, Journal = Journal<CacheDB<DB>>>,
 {
-    fn step(&mut self, interp: &mut Interpreter, ctx: &mut EdbContext<DB>) {
+    fn step(&mut self, interp: &mut Interpreter, ctx: &mut CTX) {
         // Relax gas limit at call site
         relax_gas_limit_at_callsite(interp);
 
@@ -649,15 +654,11 @@ where
         }
     }
 
-    fn step_end(&mut self, _interp: &mut Interpreter, context: &mut EdbContext<DB>) {
+    fn step_end(&mut self, _interp: &mut Interpreter, context: &mut CTX) {
         self.update_database(context, false);
     }
 
-    fn call(
-        &mut self,
-        context: &mut EdbContext<DB>,
-        _inputs: &mut CallInputs,
-    ) -> Option<CallOutcome> {
+    fn call(&mut self, context: &mut CTX, _inputs: &mut CallInputs) -> Option<CallOutcome> {
         // Update database
         self.update_database(context, true);
 
@@ -668,12 +669,7 @@ where
         None
     }
 
-    fn call_end(
-        &mut self,
-        context: &mut EdbContext<DB>,
-        inputs: &CallInputs,
-        outcome: &mut CallOutcome,
-    ) {
+    fn call_end(&mut self, context: &mut CTX, inputs: &CallInputs, outcome: &mut CallOutcome) {
         // Update database
         self.update_database(context, true);
 
@@ -695,11 +691,7 @@ where
         }
     }
 
-    fn create(
-        &mut self,
-        context: &mut EdbContext<DB>,
-        inputs: &mut CreateInputs,
-    ) -> Option<CreateOutcome> {
+    fn create(&mut self, context: &mut CTX, inputs: &mut CreateInputs) -> Option<CreateOutcome> {
         // Update database
         self.update_database(context, true);
 
@@ -715,7 +707,7 @@ where
 
     fn create_end(
         &mut self,
-        context: &mut EdbContext<DB>,
+        context: &mut CTX,
         _inputs: &CreateInputs,
         outcome: &mut CreateOutcome,
     ) {
